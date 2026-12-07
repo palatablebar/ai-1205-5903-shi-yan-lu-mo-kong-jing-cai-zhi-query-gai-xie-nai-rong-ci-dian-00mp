@@ -132,6 +132,61 @@ class TestFilterQueryTrail(unittest.TestCase):
         self.assertEqual(state["sync_transitions"], 3)
         self.assertEqual(state["dict_version"], "dict-v3")
 
+    def test_cache_key_distinguishes_top_k_and_explicit_solvents(self) -> None:
+        """Cached responses are keyed by version, truncation top_k, and explicit solvents."""
+        tok = _dummy_tokens("0.45μm PTFE 丙酮")
+        sheet = SwellInhibitionSheet("dict-v1", "hash-1", False)
+        swell = SwellBlockDecision("dict-v1", "hash-1", False, ("RW-01",), (), sheet)
+        rank = RankScoreResult(False, None, -3.5, 0.45, 0.85, 0.65, ())
+        self.trail.record_pipeline_outcome(
+            tok, swell, rank, {"answer": "v1"}, top_k=3, explicit_solvents=("ACETONE",)
+        )
+        # 完全同键命中
+        self.assertIsNotNone(
+            self.trail.lookup_cached("0.45μm PTFE 丙酮", top_k=3, explicit_solvents=("ACETONE",))
+        )
+        # 截断条数不同 -> 不命中
+        self.assertIsNone(
+            self.trail.lookup_cached("0.45μm PTFE 丙酮", top_k=5, explicit_solvents=("ACETONE",))
+        )
+        # 显式溶剂不同或缺失 -> 不命中
+        self.assertIsNone(self.trail.lookup_cached("0.45μm PTFE 丙酮", top_k=3))
+        self.assertIsNone(
+            self.trail.lookup_cached("0.45μm PTFE 丙酮", top_k=3, explicit_solvents=("DMSO",))
+        )
+
+    def test_summary_distinguishes_version_window_and_explicit_solvents(self) -> None:
+        """Summary buckets events by dict version, reports window limit and explicit solvents."""
+        tok_a = _dummy_tokens("0.22μm PES 纯水")
+        tok_b = _dummy_tokens("0.45μm PTFE 丙酮")
+        sheet = SwellInhibitionSheet("dict-v1", "hash-1", False)
+        swell = SwellBlockDecision("dict-v1", "hash-1", False, (), (), sheet)
+        rank = RankScoreResult(False, None, -3.0, 0.45, 0.8, 0.65, ())
+        self.trail.record_pipeline_outcome(tok_a, swell, rank, {"n": 1})
+        self.trail.record_pipeline_outcome(
+            tok_b, swell, rank, {"n": 2}, top_k=3, explicit_solvents=("ACETONE",)
+        )
+        # 词典规则热更新: 旧缓存立即失效, 新版本继续记录
+        self.trail.sync_config_version("dict-v2", "hash-2")
+        self.assertIsNone(self.trail.lookup_cached("0.22μm PES 纯水"))
+        self.trail.record_pipeline_outcome(tok_a, swell, rank, {"n": 3})
+
+        summary = self.trail.get_summary(limit=2)
+        # 截断条数: 只汇总最近 2 条
+        self.assertEqual(summary.window_limit, 2)
+        self.assertEqual(summary.total_events, 2)
+        # 版本区分: 激活版本事件数与逐版本分桶
+        self.assertEqual(summary.active_version_events, 1)
+        buckets = {(vc.dict_version, vc.config_hash): vc.events for vc in summary.version_counts}
+        self.assertEqual(buckets.get(("dict-v1", "hash-1")), 1)
+        self.assertEqual(buckets.get(("dict-v2", "hash-2")), 1)
+        # 显式溶剂区分
+        self.assertEqual(summary.explicit_solvent_events, 1)
+
+        full = self.trail.get_summary(limit=10)
+        self.assertEqual(full.total_events, 3)
+        self.assertEqual(full.active_version_events, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

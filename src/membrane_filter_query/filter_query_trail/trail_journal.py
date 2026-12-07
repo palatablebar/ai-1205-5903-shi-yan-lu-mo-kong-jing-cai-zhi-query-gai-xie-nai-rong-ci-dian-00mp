@@ -8,7 +8,12 @@ from typing import Any
 
 from membrane_filter_query.core.filter_wal_store import FilterWalStore, atomic_write_json
 
-from .contracts import QueryTrailEntry, TrailSnapshotExport, TrailSummaryStats
+from .contracts import QueryTrailEntry, TrailSnapshotExport, TrailSummaryStats, TrailVersionCount
+
+
+def _normalize_explicit_solvents(explicit_solvents: tuple[str, ...]) -> tuple[str, ...]:
+    """Canonically normalize explicit solvent codes for cache-key stability."""
+    return tuple(str(s).strip().upper() for s in explicit_solvents if str(s).strip())
 
 
 class TrailJournal:
@@ -23,7 +28,8 @@ class TrailJournal:
         self._store = store
         self._active_version = dict_version
         self._active_config_hash = config_hash
-        self._result_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        # 缓存键须区分: 版本(config_hash)、截断条数(top_k)与显式溶剂
+        self._result_cache: dict[tuple[str, str, int, tuple[str, ...]], dict[str, Any]] = {}
         self._sync_history: list[tuple[str, str]] = [(dict_version, config_hash)]
 
     @property
@@ -59,9 +65,19 @@ class TrailJournal:
         """Compute deterministic hash for a raw query string."""
         return hashlib.sha256(raw_query.encode("utf-8")).hexdigest()[:16]
 
-    def get_cached_response(self, raw_query: str) -> dict[str, Any] | None:
-        """Retrieve cached query response strictly scoped to active_config_hash."""
-        key = (self._active_config_hash, raw_query)
+    def get_cached_response(
+        self,
+        raw_query: str,
+        top_k: int = 5,
+        explicit_solvents: tuple[str, ...] = (),
+    ) -> dict[str, Any] | None:
+        """Retrieve cached response scoped to version, truncation top_k, and explicit solvents."""
+        key = (
+            self._active_config_hash,
+            raw_query,
+            int(top_k),
+            _normalize_explicit_solvents(explicit_solvents),
+        )
         cached = self._result_cache.get(key)
         if cached is None:
             return None
@@ -74,13 +90,18 @@ class TrailJournal:
         is_ood: bool,
         top_sku_id: str | None,
         response_payload: dict[str, Any],
+        top_k: int = 5,
+        explicit_solvents: tuple[str, ...] = (),
     ) -> QueryTrailEntry:
         """Persist query event to SQLite WAL store and store version-bound cache entry."""
         q_hash = self.make_query_hash(raw_query)
+        normalized_explicit = _normalize_explicit_solvents(explicit_solvents)
         enriched = dict(response_payload)
         enriched["dict_version"] = self._active_version
         enriched["config_hash"] = self._active_config_hash
         enriched["top_sku_id"] = top_sku_id
+        enriched["top_k"] = int(top_k)
+        enriched["explicit_solvents"] = list(normalized_explicit)
 
         event_id = self._store.append_query_event(
             query_hash=q_hash,
@@ -91,7 +112,8 @@ class TrailJournal:
             is_ood=is_ood,
             result_payload=enriched,
         )
-        self._result_cache[(self._active_config_hash, raw_query)] = enriched
+        cache_key = (self._active_config_hash, raw_query, int(top_k), normalized_explicit)
+        self._result_cache[cache_key] = enriched
         recent = self._store.fetch_recent_events(limit=1)
         created_at = str(recent[0]["created_at"]) if recent else ""
         return QueryTrailEntry(
@@ -104,6 +126,8 @@ class TrailJournal:
             is_ood=is_ood,
             top_sku_id=top_sku_id,
             created_at=created_at,
+            top_k=int(top_k),
+            explicit_solvents=normalized_explicit,
         )
 
     def list_recent(self, limit: int = 20) -> list[QueryTrailEntry]:
@@ -123,13 +147,32 @@ class TrailJournal:
                     is_ood=bool(row["is_ood"]),
                     top_sku_id=res.get("top_sku_id"),
                     created_at=str(row["created_at"]),
+                    top_k=res.get("top_k") if res.get("top_k") is not None else None,
+                    explicit_solvents=tuple(str(s) for s in res.get("explicit_solvents", [])),
                 )
             )
         return entries
 
     def summarize(self, limit: int = 100) -> TrailSummaryStats:
-        """Compute summary counts across recent trail records."""
-        entries = self.list_recent(limit=limit)
+        """Compute summary counts across recent trail records.
+
+        汇总维度区分: 截断条数(window_limit)、词典版本分桶(version_counts
+        与激活版本事件数)、显式溶剂事件数。
+        """
+        window = max(1, int(limit))
+        entries = self.list_recent(limit=window)
+        version_counter: dict[tuple[str, str], int] = {}
+        for entry in entries:
+            v_key = (entry.dict_version, entry.config_hash)
+            version_counter[v_key] = version_counter.get(v_key, 0) + 1
+        version_counts = tuple(
+            TrailVersionCount(dict_version=version, config_hash=cfg_hash, events=count)
+            for (version, cfg_hash), count in sorted(
+                version_counter.items(),
+                key=lambda kv: (-kv[1], kv[0][0], kv[0][1]),
+            )
+        )
+        active_key = (self._active_version, self._active_config_hash)
         return TrailSummaryStats(
             dict_version=self._active_version,
             config_hash=self._active_config_hash,
@@ -137,6 +180,10 @@ class TrailJournal:
             ood_rejected_events=sum(1 for e in entries if e.is_ood),
             swell_blocked_events=sum(1 for e in entries if e.blocked_count > 0),
             cached_query_results=len(self._result_cache),
+            window_limit=window,
+            active_version_events=version_counter.get(active_key, 0),
+            explicit_solvent_events=sum(1 for e in entries if e.explicit_solvents),
+            version_counts=version_counts,
         )
 
     def export_atomic(self, output_path: str | Path, limit: int = 50) -> TrailSnapshotExport:

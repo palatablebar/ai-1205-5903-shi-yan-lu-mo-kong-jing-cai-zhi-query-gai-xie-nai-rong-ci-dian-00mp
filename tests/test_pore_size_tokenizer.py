@@ -84,6 +84,51 @@ class TestPoreSizeTokenizer(unittest.TestCase):
         self.assertFalse(res.is_empty_or_whitespace)
         self.assertLess(res.membrane_signal_score, 0.25)
 
+    def test_mixed_pore_tandem_intent_keeps_text_order(self) -> None:
+        """Mesh-before-micron tandem query: primary/secondary follow text, not scan order."""
+        res = self.svc.tokenize("400目 预滤 后接 0.22μm 除菌过滤")
+        # 目数先被提及, 即使词法先扫微米, 孔径序列也必须保持原文次序
+        self.assertEqual(res.pore_um_values, (38.0, 0.22))
+        intent = res.pore_intent
+        self.assertEqual(intent.mode, "TANDEM")
+        # 主孔径=最细终级(除菌), 副孔径=上游预滤, 主副不得颠倒
+        self.assertEqual(intent.primary_pore_um, 0.22)
+        self.assertEqual(intent.prefilter_pore_um_values, (38.0,))
+        self.assertEqual(intent.alternate_pore_um_values, ())
+        self.assertEqual(res.primary_pore_um(), 0.22)
+        self.assertIn("预滤", intent.tandem_cues)
+
+    def test_mixed_pore_compare_intent_marks_alternates(self) -> None:
+        """Spec-comparison query keeps first mention primary and the rest as alternates."""
+        res = self.svc.tokenize("0.45μm 还是 0.22μm 针头滤器")
+        intent = res.pore_intent
+        self.assertEqual(intent.mode, "COMPARE")
+        self.assertEqual(intent.primary_pore_um, 0.45)
+        self.assertEqual(intent.alternate_pore_um_values, (0.22,))
+        # 比规格备选不得被当成串联必买预滤级
+        self.assertEqual(intent.prefilter_pore_um_values, ())
+        self.assertIn("还是", intent.compare_cues)
+
+    def test_mixed_pore_ratio_fallback_without_cues(self) -> None:
+        """No cue words: large tier gap implies tandem staging, adjacent tiers comparison."""
+        res_tandem = self.svc.tokenize("400目 0.22μm 滤膜")
+        self.assertEqual(res_tandem.pore_intent.mode, "TANDEM")
+        self.assertEqual(res_tandem.pore_intent.primary_pore_um, 0.22)
+        self.assertEqual(res_tandem.pore_intent.prefilter_pore_um_values, (38.0,))
+
+        res_compare = self.svc.tokenize("0.45μm 0.22μm 滤膜")
+        self.assertEqual(res_compare.pore_intent.mode, "COMPARE")
+        self.assertEqual(res_compare.pore_intent.primary_pore_um, 0.45)
+        self.assertEqual(res_compare.pore_intent.alternate_pore_um_values, (0.22,))
+
+    def test_nanometer_before_micron_keeps_text_order(self) -> None:
+        """Nanometer mention before micron mention must not be reordered by scan sequence."""
+        res = self.svc.tokenize("220nm 预滤 0.45μm 精滤")
+        self.assertEqual(res.pore_um_values, (0.22, 0.45))
+        self.assertEqual(res.pore_intent.mode, "TANDEM")
+        self.assertEqual(res.pore_intent.primary_pore_um, 0.22)
+        self.assertEqual(res.pore_intent.prefilter_pore_um_values, (0.45,))
+
 
 if __name__ == "__main__":
     unittest.main()

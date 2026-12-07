@@ -120,6 +120,37 @@ class TestSolventAliasNet(unittest.TestCase):
         self.assertLessEqual(len(res.candidates), 3)
         self.assertGreaterEqual(len(res.candidates), 1)
 
+    def test_tandem_prefilter_not_treated_as_substitute(self) -> None:
+        """Tandem query: coarse prefilter stays a stage, never a substitute candidate."""
+        tok = self.tokenizer.tokenize("400目 预滤 后接 0.22μm PTFE 除菌")
+        cmp = self.compat.normalize(tok)
+        res = self.svc.expand_and_rewrite(tok, cmp)
+        self.assertEqual(res.pore_intent.mode, "TANDEM")
+        self.assertEqual(res.pore_intent.primary_pore_um, 0.22)
+        self.assertEqual(res.pore_intent.prefilter_pore_um_values, (38.0,))
+        # 候选只围绕主孔径(终级除菌), 预滤级不生成替代候选 -> 不漏预滤也不错代
+        self.assertGreaterEqual(len(res.candidates), 1)
+        for cand in res.candidates:
+            self.assertIsNotNone(cand.pore_um)
+            self.assertLessEqual(cand.pore_um or 0.0, 0.22)
+            self.assertNotEqual(cand.pore_um, 38.0)
+        # 预滤是合法级联而非错代, 不产生跨除菌边界拦截记录
+        self.assertEqual(res.blocked_transitions, ())
+
+    def test_compare_alternates_not_promoted_to_must_buy(self) -> None:
+        """Spec-comparison alternates stay guarded alternates, never tandem must-buys."""
+        tok = self.tokenizer.tokenize("0.45μm PTFE 还是 0.8μm 乙酸乙酯")
+        cmp = self.compat.normalize(tok)
+        res = self.svc.expand_and_rewrite(tok, cmp)
+        self.assertEqual(res.pore_intent.mode, "COMPARE")
+        self.assertEqual(res.pore_intent.alternate_pore_um_values, (0.8,))
+        tags = {cand.tag for cand in res.candidates}
+        self.assertIn("EXACT_PORE", tags)
+        # 同侧备选允许以 ALT 身份出现(备选≠必买), 但不出现预滤级语义
+        alt_cands = [cand for cand in res.candidates if cand.tag == "ALT_MENTION_PORE"]
+        self.assertTrue(all(cand.pore_um == 0.8 for cand in alt_cands))
+        self.assertEqual(res.pore_intent.prefilter_pore_um_values, ())
+
 
 if __name__ == "__main__":
     unittest.main()

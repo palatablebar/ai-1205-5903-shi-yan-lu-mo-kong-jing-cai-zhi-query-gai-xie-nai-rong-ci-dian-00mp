@@ -115,6 +115,8 @@ class FilterPipelineRuntime:
             "dict_version": active.active_version,
             "active_revision": active.active_revision,
             "config_hash": active.config_hash,
+            "top_k": int(top_k),
+            "explicit_solvents": [str(s).upper() for s in explicit_solvents],
             "tokens": tokens.to_dict(),
             "compatibility": compat.to_dict(),
             "rewrites": expansion.to_dict(),
@@ -126,6 +128,8 @@ class FilterPipelineRuntime:
             swell=swell,
             ranking=ranking,
             response_payload=result_payload,
+            top_k=top_k,
+            explicit_solvents=explicit_solvents,
         )
         result_payload["trail_event_id"] = trail_entry.event_id
         return result_payload

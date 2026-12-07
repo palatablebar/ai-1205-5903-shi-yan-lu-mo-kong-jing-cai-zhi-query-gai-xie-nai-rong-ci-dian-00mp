@@ -49,6 +49,7 @@ class RankedMembraneSku:
     raw_logit: float
     probability: float
     match_reasons: tuple[str, ...]
+    stock_status: str = "IN_STOCK"
 
     def to_dict(self) -> dict[str, object]:
         """Serialize ranked SKU entry."""
@@ -62,6 +63,7 @@ class RankedMembraneSku:
             "raw_logit": round(self.raw_logit, 4),
             "probability": round(self.probability, 6),
             "match_reasons": list(self.match_reasons),
+            "stock_status": self.stock_status,
         }
 
 
@@ -76,6 +78,9 @@ class RankScoreResult:
     membrane_signal_score: float
     temperature: float
     ranked_skus: tuple[RankedMembraneSku, ...] = field(default_factory=tuple)
+    stock_filtered_count: int = 0
+    main_push_in_stock: bool = True
+    main_push_boundary_safe: bool = True
 
     def to_dict(self) -> dict[str, object]:
         """Serialize ranking result."""
@@ -87,4 +92,7 @@ class RankScoreResult:
             "membrane_signal_score": round(self.membrane_signal_score, 4),
             "temperature": round(self.temperature, 4),
             "ranked_skus": [item.to_dict() for item in self.ranked_skus],
+            "stock_filtered_count": self.stock_filtered_count,
+            "main_push_in_stock": self.main_push_in_stock,
+            "main_push_boundary_safe": self.main_push_boundary_safe,
         }

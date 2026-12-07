@@ -1,6 +1,7 @@
 {
   "dictionary_version": "dict-2026.12.01-v1",
   "sterile_boundary_um": 0.22,
+  "tandem_pore_ratio_threshold": 4.0,
   "mesh_to_micron": {
     "100": 150.0,
     "200": 75.0,

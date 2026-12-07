@@ -191,6 +191,28 @@ class FiltrateRanker:
         ]
         combined.sort(key=lambda row: (-row[1], row[0].sku_id))
 
+        # 库存硬门: 缺货 SKU 不进入改写交付排序的主推列表
+        in_stock_rows = [row for row in combined if row[0].stock_status == "IN_STOCK"]
+        stock_filtered_count = len(combined) - len(in_stock_rows)
+
+        # 除菌边界硬门: 主推规格不得跨过主孔径的除菌边界;
+        # 同侧 SKU 整体优先, 跨界 SKU 仅在无同侧可推时垫底出现
+        primary_pore = tokens.primary_pore_um()
+
+        def crosses_sterile_boundary(sku_pore_um: float) -> bool:
+            if primary_pore is None:
+                return False
+            boundary = self.sterile_boundary_um
+            if primary_pore > boundary + 1e-9 and sku_pore_um <= boundary + 1e-9:
+                return True
+            if primary_pore <= boundary + 1e-9 and sku_pore_um > boundary + 1e-9:
+                return True
+            return False
+
+        compliant_rows = [row for row in in_stock_rows if not crosses_sterile_boundary(row[0].pore_um)]
+        crossed_rows = [row for row in in_stock_rows if crosses_sterile_boundary(row[0].pore_um)]
+        ordered_rows = compliant_rows + crossed_rows
+
         ranked_entries = tuple(
             RankedMembraneSku(
                 rank=idx + 1,
@@ -202,9 +224,14 @@ class FiltrateRanker:
                 raw_logit=logit,
                 probability=prob,
                 match_reasons=tuple(reasons),
+                stock_status=sku.stock_status,
             )
-            for idx, (sku, logit, prob, reasons) in enumerate(combined[: max(1, top_k)])
+            for idx, (sku, logit, prob, reasons) in enumerate(ordered_rows[: max(1, top_k)])
         )
+        main_push_boundary_safe = not ranked_entries or not crosses_sterile_boundary(
+            ranked_entries[0].pore_um
+        )
+        main_push_in_stock = not ranked_entries or ranked_entries[0].stock_status == "IN_STOCK"
         return RankScoreResult(
             is_ood=False,
             ood_reason=None,
@@ -213,4 +240,7 @@ class FiltrateRanker:
             membrane_signal_score=tokens.membrane_signal_score,
             temperature=self.temperature,
             ranked_skus=ranked_entries,
+            stock_filtered_count=stock_filtered_count,
+            main_push_in_stock=main_push_in_stock,
+            main_push_boundary_safe=main_push_boundary_safe,
         )

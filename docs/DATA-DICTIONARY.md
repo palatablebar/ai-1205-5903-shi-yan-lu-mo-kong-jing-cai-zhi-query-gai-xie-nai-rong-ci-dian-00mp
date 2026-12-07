@@ -13,6 +13,12 @@
 | `severity` | `str` | 溶胀禁配严重等级 | `DISSOLVE`, `DEGRADE`, `SWELL` |
 | `config_hash` | `str` | 词典版本号与内容规范化 JSON 的 SHA-256 前 24 位摘要 | `a94e8c...` |
 | `raw_byte_start` / `raw_byte_end` | `int` | 原始查询 UTF-8 字节序列切片起止偏移 | `0`, `17` |
+| `pore_intent.mode` | `str` | 混写孔径意图：`SINGLE`/`TANDEM`(串联预滤+终级)/`COMPARE`(比规格) | `TANDEM` |
+| `pore_intent.primary_pore_um` | `float` | 主孔径：TANDEM 取最细终级，COMPARE 取原文首提，与词法扫描顺序无关 | `0.22` |
+| `pore_intent.prefilter_pore_um_values` | `list[float]` | 串联副孔径（上游预滤级，由粗到细），不生成替代主孔径候选 | `[38.0]` |
+| `pore_intent.alternate_pore_um_values` | `list[float]` | 比规格备选孔径，经除菌边界守卫后仅作 ALT 备选 | `[0.45]` |
+| `stock_filtered_count` | `int` | 因缺货被硬过滤而不进入主推列表的 SKU 条数 | `1` |
+| `window_limit` | `int` | 轨迹汇总实际应用的截断条数窗口 | `20` |
 
 ## 2. SQLite WAL 表结构
 

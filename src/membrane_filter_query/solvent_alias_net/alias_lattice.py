@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Iterable
 
+from membrane_filter_query.pore_size_tokenizer.contracts import PoreIntent
+
 from .contracts import AliasComponent, BlockedTransition, RewriteCandidate
 
 
@@ -184,15 +186,20 @@ class AliasLattice:
 
     def constrained_beam_rewrite(
         self,
-        primary_pore_um: float | None,
-        all_pore_mentions: tuple[float, ...],
+        pore_intent: PoreIntent,
         diameter_mm: float | None,
         normalized_polymers: tuple[str, ...],
         forbidden_polymers: tuple[str, ...],
         solvents: tuple[str, ...],
         components: list[AliasComponent],
     ) -> tuple[tuple[RewriteCandidate, ...], tuple[BlockedTransition, ...]]:
-        """Generate bounded rewrite candidates via sterile-guarded beam search."""
+        """Generate bounded rewrite candidates via sterile-guarded beam search.
+
+        混写孔径按 PoreIntent 分流:
+        - COMPARE(比规格): 备选孔径经除菌边界守卫后仅作 ALT 备选, 不升级为必买;
+        - TANDEM(串联用膜): 预滤级只保留在 pore_intent 中, 不生成替代主孔径的候选,
+          既不把备选误当必买, 也不因合成一档而漏掉预滤。
+        """
         blocked: list[BlockedTransition] = []
         raw_pool: list[RewriteCandidate] = []
 
@@ -202,10 +209,15 @@ class AliasLattice:
         elif "PTFE" not in safe_polymers and forbidden_polymers:
             safe_polymers.append("PTFE")
 
+        primary_pore_um = pore_intent.primary_pore_um
+        alternate_pores = (
+            pore_intent.alternate_pore_um_values if pore_intent.mode == "COMPARE" else ()
+        )
+
         pore_options: list[tuple[float | None, float, str]] = []
         if primary_pore_um is not None:
             pore_options.append((primary_pore_um, 1.0, "EXACT_PORE"))
-            for alt in all_pore_mentions[1:]:
+            for alt in alternate_pores:
                 guard = self._check_pore_transition(primary_pore_um, alt)
                 if guard is not None:
                     blocked.append(guard)

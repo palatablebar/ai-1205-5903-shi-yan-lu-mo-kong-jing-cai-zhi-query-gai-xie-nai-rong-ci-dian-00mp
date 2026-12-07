@@ -1,6 +1,6 @@
 """Subpackage 7: query audit trail, version-bound cache invalidation, and atomic JSON export."""
 
-from .contracts import QueryTrailEntry, TrailSnapshotExport, TrailSummaryStats
+from .contracts import QueryTrailEntry, TrailSnapshotExport, TrailSummaryStats, TrailVersionCount
 from .service import FilterQueryTrailService
 
 __all__ = [
@@ -8,4 +8,5 @@ __all__ = [
     "QueryTrailEntry",
     "TrailSnapshotExport",
     "TrailSummaryStats",
+    "TrailVersionCount",
 ]

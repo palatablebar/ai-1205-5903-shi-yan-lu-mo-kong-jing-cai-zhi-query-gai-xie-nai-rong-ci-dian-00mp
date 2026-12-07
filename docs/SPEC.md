@@ -37,6 +37,8 @@
 ```
 - 若传入过期 `expected_config_hash`，返回 `409 Conflict`。
 - 正常返回 `200 OK`，包含 `tokens`、`compatibility`、`rewrites`、`swell_inhibition`、`ranking` 与 `trail_event_id`。
+- 响应回显 `top_k` 与 `explicit_solvents`；`tokens.pore_intent` 与 `rewrites.pore_intent` 给出混写孔径意图分类：`mode` 为 `SINGLE`/`TANDEM`/`COMPARE`，`primary_pore_um` 为主孔径（TANDEM 取最细终级、COMPARE 取原文首提），`prefilter_pore_um_values` 为串联预滤级，`alternate_pore_um_values` 为比规格备选。
+- `ranking` 中 `ranked_skus[].stock_status` 均为 `IN_STOCK`（缺货 SKU 硬过滤，计数见 `stock_filtered_count`）；`main_push_in_stock` 与 `main_push_boundary_safe` 保证主推规格有库存且不跨主孔径除菌边界。
 
 ### `POST /api/v1/filter/dict/release`
 请求体：
@@ -63,3 +65,5 @@
 
 ### `GET /api/v1/filter/trail/recent?limit=20`
 返回 `summary`、`entries` 审计列表以及当前各模块 `module_hashes`。
+- `summary` 区分版本、截断条数与显式溶剂：`window_limit` 为汇总截断窗口，`active_version_events` 为激活版本事件数，`version_counts` 按 `(dict_version, config_hash)` 分桶，`explicit_solvent_events` 为带显式溶剂的事件数。
+- `entries[]` 逐条回显执行时的 `top_k`（截断条数）与 `explicit_solvents`（显式溶剂）。

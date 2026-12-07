@@ -53,9 +53,18 @@ class FilterQueryTrailService:
             "sync_transitions": len(self._journal.sync_history),
         }
 
-    def lookup_cached(self, raw_query: str) -> dict[str, Any] | None:
-        """Lookup cached rewrite response valid for current active_config_hash."""
-        return self._journal.get_cached_response(raw_query)
+    def lookup_cached(
+        self,
+        raw_query: str,
+        top_k: int = 5,
+        explicit_solvents: tuple[str, ...] = (),
+    ) -> dict[str, Any] | None:
+        """Lookup cached rewrite response bound to version, top_k, and explicit solvents."""
+        return self._journal.get_cached_response(
+            raw_query,
+            top_k=top_k,
+            explicit_solvents=explicit_solvents,
+        )
 
     def record_pipeline_outcome(
         self,
@@ -63,6 +72,8 @@ class FilterQueryTrailService:
         swell: SwellBlockDecision,
         ranking: RankScoreResult,
         response_payload: dict[str, Any],
+        top_k: int = 5,
+        explicit_solvents: tuple[str, ...] = (),
     ) -> QueryTrailEntry:
         """Persist pipeline outcome and cache under active config_hash."""
         top_sku_id = ranking.ranked_skus[0].sku_id if ranking.ranked_skus else None
@@ -73,6 +84,8 @@ class FilterQueryTrailService:
             is_ood=ranking.is_ood,
             top_sku_id=top_sku_id,
             response_payload=response_payload,
+            top_k=top_k,
+            explicit_solvents=explicit_solvents,
         )
 
     def recent_entries(self, limit: int = 20) -> list[QueryTrailEntry]:

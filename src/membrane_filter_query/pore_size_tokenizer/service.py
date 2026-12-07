@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .contracts import MicronSpan, PoreTokenResult
-from .micron_lexer import MicronLexer
+from .micron_lexer import DEFAULT_TANDEM_PORE_RATIO, MicronLexer
 
 
 class PoreSizeTokenizerService:
@@ -16,14 +16,17 @@ class PoreSizeTokenizerService:
         polymer_aliases: dict[str, list[str]],
         solvent_aliases: dict[str, list[str]],
         mesh_to_micron: dict[str, float],
+        tandem_pore_ratio_threshold: float = DEFAULT_TANDEM_PORE_RATIO,
     ) -> None:
         self._polymer_aliases = {k: list(v) for k, v in polymer_aliases.items()}
         self._solvent_aliases = {k: list(v) for k, v in solvent_aliases.items()}
         self._mesh_to_micron = {str(k): float(v) for k, v in mesh_to_micron.items()}
+        self._tandem_pore_ratio_threshold = float(tandem_pore_ratio_threshold)
         self._lexer = MicronLexer(
             polymer_aliases=self._polymer_aliases,
             solvent_aliases=self._solvent_aliases,
             mesh_to_micron=self._mesh_to_micron,
+            tandem_pore_ratio_threshold=self._tandem_pore_ratio_threshold,
         )
 
     @classmethod
@@ -33,6 +36,9 @@ class PoreSizeTokenizerService:
             polymer_aliases=defaults_cfg.get("polymer_aliases", {}),
             solvent_aliases=defaults_cfg.get("solvent_aliases", {}),
             mesh_to_micron=defaults_cfg.get("mesh_to_micron", {}),
+            tandem_pore_ratio_threshold=float(
+                defaults_cfg.get("tandem_pore_ratio_threshold", DEFAULT_TANDEM_PORE_RATIO)
+            ),
         )
 
     def refresh_aliases(
@@ -49,6 +55,7 @@ class PoreSizeTokenizerService:
             polymer_aliases=self._polymer_aliases,
             solvent_aliases=self._solvent_aliases,
             mesh_to_micron=self._mesh_to_micron,
+            tandem_pore_ratio_threshold=self._tandem_pore_ratio_threshold,
         )
 
     def tokenize(self, raw_query: str) -> PoreTokenResult:

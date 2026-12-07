@@ -218,5 +218,64 @@ class TestEndToEnd(unittest.TestCase):
             server.server_close()
 
 
+    def test_tandem_mixed_pore_end_to_end(self) -> None:
+        """Tandem mesh+micron query: prefilter preserved, main push in-stock and boundary-safe."""
+        res = self.runtime.process_query("400目 预滤 后接 0.22μm 除菌 PTFE 25mm 乙酸乙酯")
+        intent = res["tokens"]["pore_intent"]
+        self.assertEqual(intent["mode"], "TANDEM")
+        self.assertEqual(intent["primary_pore_um"], 0.22)
+        self.assertIn(38.0, intent["prefilter_pore_um_values"])
+        # 串联意图经改写阶段回显, 预滤级不丢失
+        self.assertEqual(res["rewrites"]["pore_intent"]["mode"], "TANDEM")
+        self.assertIn(38.0, res["rewrites"]["pore_intent"]["prefilter_pore_um_values"])
+        for cand in res["rewrites"]["candidates"]:
+            self.assertLessEqual(cand["pore_um"], 0.22)
+        # 主推规格: 有库存且不跨主孔径除菌边界
+        top_sku = res["ranking"]["ranked_skus"][0]
+        self.assertLessEqual(top_sku["pore_um"], 0.22)
+        self.assertEqual(top_sku["stock_status"], "IN_STOCK")
+        self.assertTrue(res["ranking"]["main_push_in_stock"])
+        self.assertTrue(res["ranking"]["main_push_boundary_safe"])
+
+    def test_compare_mixed_pore_end_to_end(self) -> None:
+        """Spec-comparison query: alternate stays guarded, never a must-buy stage."""
+        res = self.runtime.process_query("0.45μm 还是 0.22μm 针头滤器 PTFE 25mm")
+        intent = res["tokens"]["pore_intent"]
+        self.assertEqual(intent["mode"], "COMPARE")
+        self.assertEqual(intent["primary_pore_um"], 0.45)
+        self.assertEqual(intent["alternate_pore_um_values"], [0.22])
+        self.assertEqual(intent["prefilter_pore_um_values"], [])
+        self.assertGreaterEqual(len(res["rewrites"]["blocked_transitions"]), 1)
+        top_sku = res["ranking"]["ranked_skus"][0]
+        self.assertGreater(top_sku["pore_um"], 0.22)
+
+    def test_release_invalidates_caches_and_summary_distinguishes_versions(self) -> None:
+        """Hot release evicts all module caches; trail summary splits versions and window."""
+        self.runtime.process_query("0.22μm PES 33mm 缓冲液")
+        v1_state = self.runtime.release_service.get_active_state()
+
+        v2_payload = copy.deepcopy(self.runtime.defaults_cfg)
+        receipt = self.runtime.release_service.release(
+            version="dict-e2e-v3",
+            payload=v2_payload,
+            expected_revision=v1_state.active_revision,
+        )
+        # 词典规则更新后, 三模块旧缓存立即失效
+        module_states = self.runtime.release_service.inspect_module_hashes()
+        for module_state in module_states.values():
+            self.assertEqual(module_state["cache_entries"], 0)
+            self.assertEqual(module_state["config_hash"], receipt.config_hash)
+
+        self.runtime.process_query("0.45μm PTFE 25mm 丙酮", explicit_solvents=("ACETONE",))
+        summary = self.runtime.trail_service.get_summary(limit=10)
+        self.assertEqual(summary.window_limit, 10)
+        self.assertEqual(summary.total_events, 2)
+        self.assertEqual(summary.active_version_events, 1)
+        self.assertEqual(summary.explicit_solvent_events, 1)
+        versions = {vc.dict_version for vc in summary.version_counts}
+        self.assertIn(v1_state.active_version, versions)
+        self.assertIn(receipt.active_version, versions)
+
+
 if __name__ == "__main__":
     unittest.main()

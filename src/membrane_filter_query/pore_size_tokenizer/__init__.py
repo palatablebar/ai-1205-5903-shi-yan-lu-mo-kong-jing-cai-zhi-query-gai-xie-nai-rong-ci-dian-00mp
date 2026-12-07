@@ -2,6 +2,7 @@
 
 from .contracts import (
     MicronSpan,
+    PoreIntent,
     PoreNormalizationError,
     PoreTokenResult,
     RawTextNormalizationInfo,
@@ -10,6 +11,7 @@ from .service import PoreSizeTokenizerService
 
 __all__ = [
     "MicronSpan",
+    "PoreIntent",
     "PoreNormalizationError",
     "PoreSizeTokenizerService",
     "PoreTokenResult",

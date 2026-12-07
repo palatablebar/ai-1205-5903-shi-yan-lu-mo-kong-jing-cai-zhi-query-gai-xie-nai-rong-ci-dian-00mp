@@ -6,7 +6,13 @@ import re
 import unicodedata
 from typing import Iterable
 
-from .contracts import MicronSpan, PoreNormalizationError, PoreTokenResult, RawTextNormalizationInfo
+from .contracts import (
+    MicronSpan,
+    PoreIntent,
+    PoreNormalizationError,
+    PoreTokenResult,
+    RawTextNormalizationInfo,
+)
 
 SUPERSCRIPT_MAP: dict[str, str] = {
     "⁰": "0",
@@ -68,6 +74,98 @@ NANOMETER_PORE_RE = re.compile(
 MESH_RE = re.compile(r"(?<!\d)(\d{2,4})\s*(目|mesh)", re.IGNORECASE)
 DIAMETER_MM_RE = re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*(mm|毫米)", re.IGNORECASE)
 
+# 串联用膜(预滤+终级)结构提示词: 命中即按级联解读混写孔径
+TANDEM_PORE_CUES: tuple[str, ...] = (
+    "预滤",
+    "预过滤",
+    "粗滤",
+    "精滤",
+    "串联",
+    "级联",
+    "两级",
+    "多级",
+    "逐级",
+    "前级",
+    "后级",
+    "先过",
+    "后接",
+    "再接",
+    "prefilter",
+    "pre-filter",
+    "tandem",
+)
+
+# 比规格提示词: 命中即把后续孔径视为备选规格而非必买级
+COMPARE_PORE_CUES: tuple[str, ...] = (
+    "还是",
+    "或者",
+    "或",
+    "哪个",
+    "哪种",
+    "哪款",
+    "可否",
+    "能否",
+    "替代",
+    "替换",
+    "对比",
+    "比较",
+    "区别",
+    "vs",
+    " or ",
+)
+
+DEFAULT_TANDEM_PORE_RATIO = 4.0
+
+
+def classify_pore_intent(
+    pore_values_text_order: Iterable[float],
+    norm_text: str,
+    tandem_pore_ratio_threshold: float = DEFAULT_TANDEM_PORE_RATIO,
+) -> PoreIntent:
+    """Classify mixed pore mentions as tandem staging vs spec comparison.
+
+    输入孔径必须已按原文出现次序排列; 分类与主副指派不依赖词法扫描顺序:
+    - 显式串联提示词优先, 显式比较提示词次之, 均无或冲突时按孔径跨档比兜底;
+    - TANDEM: 主孔径取最细终级, 其余按由粗到细作为预滤级, 主副不得颠倒;
+    - COMPARE: 主孔径取原文首提, 其余仅作备选规格, 不升级为必买。
+    """
+    unique_pores = list(dict.fromkeys(float(p) for p in pore_values_text_order))
+    if not unique_pores:
+        return PoreIntent(mode="SINGLE", primary_pore_um=None)
+    if len(unique_pores) == 1:
+        return PoreIntent(mode="SINGLE", primary_pore_um=unique_pores[0])
+
+    tandem_cues = tuple(cue for cue in TANDEM_PORE_CUES if cue in norm_text)
+    compare_cues = tuple(cue for cue in COMPARE_PORE_CUES if cue in norm_text)
+    ratio = max(unique_pores) / max(min(unique_pores), 1e-9)
+    if tandem_cues and not compare_cues:
+        mode = "TANDEM"
+    elif compare_cues and not tandem_cues:
+        mode = "COMPARE"
+    else:
+        # 无提示词或提示词冲突: 跨档(默认>=4x)按串联预滤, 相邻档按比规格
+        mode = "TANDEM" if ratio >= tandem_pore_ratio_threshold else "COMPARE"
+
+    if mode == "TANDEM":
+        primary = min(unique_pores)
+        prefilters = tuple(sorted((p for p in unique_pores if p != primary), reverse=True))
+        return PoreIntent(
+            mode="TANDEM",
+            primary_pore_um=primary,
+            prefilter_pore_um_values=prefilters,
+            tandem_cues=tandem_cues,
+            compare_cues=compare_cues,
+        )
+    primary = unique_pores[0]
+    alternates = tuple(unique_pores[1:])
+    return PoreIntent(
+        mode="COMPARE",
+        primary_pore_um=primary,
+        alternate_pore_um_values=alternates,
+        tandem_cues=tandem_cues,
+        compare_cues=compare_cues,
+    )
+
 
 def _fold_char(ch: str) -> tuple[str, bool, bool, bool]:
     """Fold one raw character into ASCII-normalized lowercase while flagging anomalies."""
@@ -105,7 +203,9 @@ class MicronLexer:
         polymer_aliases: dict[str, list[str]],
         solvent_aliases: dict[str, list[str]],
         mesh_to_micron: dict[str, float],
+        tandem_pore_ratio_threshold: float = DEFAULT_TANDEM_PORE_RATIO,
     ) -> None:
+        self.tandem_pore_ratio_threshold = float(tandem_pore_ratio_threshold)
         self.polymer_lookup: list[tuple[str, str]] = []
         for canon, aliases in polymer_aliases.items():
             for alias in aliases:
@@ -259,61 +359,53 @@ class MicronLexer:
             re.IGNORECASE,
         )
         spans: list[MicronSpan] = []
-        pore_values: list[float] = []
         diameter_values: list[float] = []
         occupied_ranges: list[tuple[int, int]] = []
+        # 先收集全部孔径命中(含原文位置), 再统一按原文次序定主副,
+        # 避免"先扫微米再扫目数/纳米"的扫描顺序颠倒主副孔径
+        pore_hits: list[tuple[int, int, str, str, float]] = []
 
         for m in sci_direct_re.finditer(norm_raw):
             coeff = float(m.group(1))
             exp = int(m.group(2))
             um_val = round(coeff * (10.0 ** exp) * 1_000_000.0, 6)
             occupied_ranges.append((m.start(), m.end()))
-            pore_values.append(um_val)
-            spans.append(
-                self._project_span(
-                    raw_text, raw_bytes, m.start(), m.end(),
-                    norm_to_raw_char, char_b_starts, char_b_ends,
-                    "PORE_UM", f"{um_val}um", um_val,
-                )
-            )
+            pore_hits.append((m.start(), m.end(), "PORE_UM", f"{um_val}um", um_val))
 
         for m in MICRON_PORE_RE.finditer(norm_raw):
             if any(not (m.end() <= s or m.start() >= e) for s, e in occupied_ranges):
                 continue
             um_val = round(float(m.group(1)), 6)
             occupied_ranges.append((m.start(), m.end()))
-            pore_values.append(um_val)
-            spans.append(
-                self._project_span(
-                    raw_text, raw_bytes, m.start(), m.end(),
-                    norm_to_raw_char, char_b_starts, char_b_ends,
-                    "PORE_UM", f"{um_val}um", um_val,
-                )
-            )
+            pore_hits.append((m.start(), m.end(), "PORE_UM", f"{um_val}um", um_val))
 
         for m in NANOMETER_PORE_RE.finditer(norm_raw):
             nm_val = float(m.group(1))
             um_val = round(nm_val / 1000.0, 6)
-            pore_values.append(um_val)
-            spans.append(
-                self._project_span(
-                    raw_text, raw_bytes, m.start(), m.end(),
-                    norm_to_raw_char, char_b_starts, char_b_ends,
-                    "PORE_UM", f"{um_val}um", um_val,
-                )
-            )
+            pore_hits.append((m.start(), m.end(), "PORE_UM", f"{um_val}um", um_val))
 
         for m in MESH_RE.finditer(norm_raw):
             mesh_num = int(m.group(1))
             um_val = self.mesh_to_micron.get(mesh_num, round(15000.0 / max(1, mesh_num), 2))
-            pore_values.append(um_val)
+            pore_hits.append((m.start(), m.end(), "MESH", f"{mesh_num}mesh->{um_val}um", um_val))
+
+        pore_hits.sort(key=lambda hit: (hit[0], hit[1], hit[2]))
+        pore_values: list[float] = []
+        for h_start, h_end, h_kind, h_norm, h_val in pore_hits:
+            pore_values.append(h_val)
             spans.append(
                 self._project_span(
-                    raw_text, raw_bytes, m.start(), m.end(),
+                    raw_text, raw_bytes, h_start, h_end,
                     norm_to_raw_char, char_b_starts, char_b_ends,
-                    "MESH", f"{mesh_num}mesh->{um_val}um", um_val,
+                    h_kind, h_norm, h_val,
                 )
             )
+
+        pore_intent = classify_pore_intent(
+            pore_values,
+            norm_raw,
+            tandem_pore_ratio_threshold=self.tandem_pore_ratio_threshold,
+        )
 
         for m in DIAMETER_MM_RE.finditer(norm_raw):
             mm_val = round(float(m.group(1)), 3)
@@ -404,4 +496,5 @@ class MicronLexer:
             sterile_requested=sterile_requested,
             is_empty_or_whitespace=False,
             membrane_signal_score=signal,
+            pore_intent=pore_intent,
         )

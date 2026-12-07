@@ -110,12 +110,12 @@ class SolventAliasNetService:
                 cycle_count_detected=cached.cycle_count_detected,
                 candidates=cached.candidates,
                 blocked_transitions=cached.blocked_transitions,
+                pore_intent=cached.pore_intent,
             )
 
         components = self._lattice.resolve_solvent_components(compat.solvents)
         candidates, blocked = self._lattice.constrained_beam_rewrite(
-            primary_pore_um=tokens.primary_pore_um(),
-            all_pore_mentions=tokens.pore_um_values,
+            pore_intent=tokens.pore_intent,
             diameter_mm=tokens.primary_diameter_mm(),
             normalized_polymers=compat.normalized_polymers,
             forbidden_polymers=compat.forbidden_polymers,
@@ -130,6 +130,7 @@ class SolventAliasNetService:
             cycle_count_detected=self._lattice.cycle_count,
             candidates=candidates,
             blocked_transitions=blocked,
+            pore_intent=tokens.pore_intent,
         )
         self._rewrite_cache[cache_key] = result
         return result

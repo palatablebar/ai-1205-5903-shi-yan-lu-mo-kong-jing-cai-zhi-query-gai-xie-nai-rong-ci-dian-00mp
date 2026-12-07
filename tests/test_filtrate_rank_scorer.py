@@ -126,6 +126,54 @@ class TestFiltrateRankScorer(unittest.TestCase):
         self.assertTrue(res.is_ood)
         self.assertEqual(res.ood_reason, "EMPTY_QUERY_GUARD")
 
+    def test_out_of_stock_never_main_push(self) -> None:
+        """Out-of-stock SKU with dominant prior is excluded from ranked main push."""
+        skus = [
+            MembraneSkuSpec(
+                "SKU-OOS-022", "缺货PTFE 0.22μm 25mm", "PTFE", "HYDROPHOBIC",
+                0.22, 25.0, True, ("ACETONE",), "OUT_OF_STOCK", 9.0,
+            ),
+            MembraneSkuSpec(
+                "SKU-STOCK-022", "在库PTFE 0.22μm 25mm", "PTFE", "HYDROPHOBIC",
+                0.22, 25.0, True, ("ACETONE",), "IN_STOCK", 0.5,
+            ),
+        ]
+        scorer = FiltrateRankScorerService(skus)
+        tok = self.tokenizer.tokenize("0.22μm PTFE 25mm 丙酮")
+        cmp = self.compat.normalize(tok)
+        exp = self.alias_svc.expand_and_rewrite(tok, cmp)
+        swl = self.blocker.evaluate(tok, cmp, exp)
+        res = scorer.score_and_rank(tok, cmp, exp, swl)
+        self.assertFalse(res.is_ood)
+        self.assertGreaterEqual(len(res.ranked_skus), 1)
+        self.assertEqual(res.ranked_skus[0].sku_id, "SKU-STOCK-022")
+        self.assertTrue(all(s.stock_status == "IN_STOCK" for s in res.ranked_skus))
+        self.assertTrue(res.main_push_in_stock)
+        self.assertEqual(res.stock_filtered_count, 1)
+
+    def test_main_push_never_crosses_sterile_boundary(self) -> None:
+        """Coarse query: sterile-grade SKU with huge prior must not take rank 1."""
+        skus = [
+            MembraneSkuSpec(
+                "SKU-STERILE-022", "除菌级PTFE 0.22μm 25mm", "PTFE", "HYDROPHOBIC",
+                0.22, 25.0, True, ("ACETONE",), "IN_STOCK", 8.0,
+            ),
+            MembraneSkuSpec(
+                "SKU-COARSE-045", "大孔径PTFE 0.45μm 25mm", "PTFE", "HYDROPHOBIC",
+                0.45, 25.0, False, ("ACETONE",), "IN_STOCK", 0.5,
+            ),
+        ]
+        scorer = FiltrateRankScorerService(skus)
+        tok = self.tokenizer.tokenize("0.45μm PTFE 25mm 丙酮")
+        cmp = self.compat.normalize(tok)
+        exp = self.alias_svc.expand_and_rewrite(tok, cmp)
+        swl = self.blocker.evaluate(tok, cmp, exp)
+        res = scorer.score_and_rank(tok, cmp, exp, swl)
+        self.assertFalse(res.is_ood)
+        self.assertEqual(res.ranked_skus[0].sku_id, "SKU-COARSE-045")
+        self.assertGreater(res.ranked_skus[0].pore_um, 0.22)
+        self.assertTrue(res.main_push_boundary_safe)
+
 
 if __name__ == "__main__":
     unittest.main()

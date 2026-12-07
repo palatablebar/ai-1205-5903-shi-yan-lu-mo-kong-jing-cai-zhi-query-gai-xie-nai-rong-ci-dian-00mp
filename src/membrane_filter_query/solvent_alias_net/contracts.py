@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from membrane_filter_query.pore_size_tokenizer.contracts import PoreIntent
+
 
 class StaleDictionaryHashError(RuntimeError):
     """Raised when a caller supplies an outdated dictionary config_hash."""
@@ -89,6 +91,7 @@ class AliasExpansionResult:
     cycle_count_detected: int = 0
     candidates: tuple[RewriteCandidate, ...] = field(default_factory=tuple)
     blocked_transitions: tuple[BlockedTransition, ...] = field(default_factory=tuple)
+    pore_intent: PoreIntent = field(default_factory=PoreIntent)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize alias expansion result."""
@@ -100,4 +103,5 @@ class AliasExpansionResult:
             "cycle_count_detected": self.cycle_count_detected,
             "candidates": [c.to_dict() for c in self.candidates],
             "blocked_transitions": [b.to_dict() for b in self.blocked_transitions],
+            "pore_intent": self.pore_intent.to_dict(),
         }
